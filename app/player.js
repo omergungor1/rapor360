@@ -10,6 +10,16 @@ import {
   LoaderCircle,
 } from "lucide-react";
 
+const mediaTypes = {
+  m4a: "audio/mp4",
+  mp4: "audio/mp4",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  flac: "audio/flac",
+  webm: "audio/webm",
+  ogg: "audio/ogg",
+};
+
 function clock(time) {
   const seconds = Math.max(0, Math.floor(time || 0));
   return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
@@ -28,28 +38,56 @@ export function usePlayback(db, row) {
     [times, setTimes] = useState([]),
     [waiting, wait] = useState(null),
     [error, warn] = useState("");
+  const mediaType = mediaTypes[row.path.split(".").pop().toLowerCase()];
   const request = useCallback(
     async (mode) => {
+      if (mode === "marks") {
+        const { data } = await db
+          .from("playback_marks")
+          .select("starts")
+          .eq("recording_id", row.id)
+          .maybeSingle();
+        if (data?.starts) return data.starts;
+      }
+      if (mode === "audio") {
+        const type = mediaType;
+        if (type && audio.current?.canPlayType(type)) {
+          const { data, error } = await db.storage
+            .from("dictations")
+            .download(row.path);
+          if (error || !data?.size)
+            throw Error(
+              "Ses dosyasına erişilemedi. Oturumunuzu ve bağlantınızı kontrol edin.",
+            );
+          return data.slice(0, data.size, type);
+        }
+      }
       const {
         data: { session },
       } = await db.auth.getSession();
+      if (!session) throw Error("Oturumunuz sona erdi. Yeniden giriş yapın.");
       const response = await fetch("/api/playback", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: "Bearer " + session.access_token,
         },
-        body: JSON.stringify({ id: row.id, mode }),
+        body: JSON.stringify({
+          id: row.id,
+          mode: mode === "marks" ? "marks" : "audio",
+        }),
       });
       if (!response.ok)
         throw Error(
           mode === "marks"
             ? "Hasta başlangıcı bulunamadı. Tekrar deneyin."
-            : "Kayıt açılamadı. Tekrar deneyin.",
+            : "Ses dönüştürülemedi (HTTP " +
+                response.status +
+                "). Tekrar deneyin.",
         );
       return mode === "marks" ? response.json() : response.blob();
     },
-    [db, row.id],
+    [db, row.id, row.path, mediaType],
   );
 
   const prepare = useCallback(() => {
@@ -78,9 +116,9 @@ export function usePlayback(db, row) {
   const active = started
     ? times.findLastIndex((t) => t <= position + 0.01)
     : -1;
-  async function listen(index = -1) {
+  async function listen(index = -1, convert = false) {
     const el = audio.current;
-    if (waiting === index) {
+    if (!convert && waiting === index) {
       action.current = null;
       wait(null);
       return;
@@ -95,7 +133,7 @@ export function usePlayback(db, row) {
     wait(index);
     warn("");
     try {
-      source.current ??= request("audio").catch((e) => {
+      source.current ??= request(convert ? "convert" : "audio").catch((e) => {
         source.current = null;
         throw e;
       });
@@ -111,6 +149,18 @@ export function usePlayback(db, row) {
       setPosition(target);
       await el.play();
     } catch (e) {
+      if (
+        current === action.current &&
+        !convert &&
+        e.name === "NotSupportedError" &&
+        mediaType &&
+        el.canPlayType(mediaType)
+      ) {
+        URL.revokeObjectURL(el.src);
+        el.removeAttribute("src");
+        source.current = null;
+        return listen(index, true);
+      }
       if (current === action.current)
         warn(
           e.name === "NotAllowedError"

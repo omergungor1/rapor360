@@ -6,6 +6,7 @@ const config = {
     "/api/playback": [
       "./node_modules/ffmpeg-static/ffmpeg*",
       "./.models/turkish.onnx",
+      "./node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1",
     ],
   },
 };

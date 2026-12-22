@@ -32,4 +32,4 @@ Ses tanıma ve ad sınırları hatalı olabilir. Kullanımdan önce hasta eşle�
 
 Rapor açıldığında sunucu ilk kartların metnini sesle eşleştirir ve yalnızca saniyeleri playback_marks tablosunda saklar. Bu işlem ek OpenAI çağrısı yapmaz. İlk açılışta uzun kayıtlarda birkaç dakika sürebilir. Hasta düğmesi, ilk heceyi kaçırmamak için hesaplanan konumun 0,4 saniye önünden oynatır. Başlangıçlar tahminidir. Diktede atlanan veya yanlış yazılan bölümler kaymaya yol açabilir. Sonradan kaydedilen düzeltmeler zamanları değiştirmez.
 
-Tarayıcıda doğru konuma atlayabilmek için dinleme sırasında FFmpeg ile MP3 kopyası hazırlanır. Orijinal dosya korunur. Büyük dosyalarda sunucu belleği ve istek zaman aşımını dikkate alın.
+Oynatıcı, desteklenen sesleri oturum sahibinin yetkileriyle doğrudan özel Supabase Storage deposundan indirir. Tarayıcıda çalınamayan biçimler için sunucu FFmpeg ile MP3 üretir. Kayıtlı zamanlar doğrudan playback_marks tablosundan okunur. ONNX yalnızca eksik zamanlar hesaplanırken yüklenir.

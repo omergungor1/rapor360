@@ -29,13 +29,18 @@ export async function POST(request) {
   try {
     if (mode === "marks") return Response.json(await readMarks(db, row));
     const audio = await decode(db, row.path, false);
-    return new Response(audio, {
+    return new Response(new Blob([audio]).stream(), {
       headers: {
         "Content-Type": "audio/mpeg",
         "Cache-Control": "private, no-store",
       },
     });
-  } catch {
+  } catch (error) {
+    console.error(
+      "Playback failed",
+      mode === "marks" ? "marks" : "audio",
+      error.code ?? error.name,
+    );
     return new Response(null, { status: 502 });
   }
 }
