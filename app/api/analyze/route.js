@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ffmpeg from "ffmpeg-static";
 import { words, split } from "../../../lib/report.mjs";
+import { speechForm } from "../../../lib/speech.mjs";
 export const maxDuration = 300;
 const run = promisify(execFile);
 const active = new Set();
@@ -28,11 +29,11 @@ async function ai(endpoint, data) {
     );
   return response.json();
 }
-async function transcribe(blob, start) {
+async function transcribe(blob, start, model) {
   const dir = await mkdtemp(join(tmpdir(), "rapor-"));
   try {
     const input = join(dir, "audio"),
-      out = join(dir, "part.mp3");
+      out = join(dir, "part.wav");
     await writeFile(input, new Uint8Array(await blob.arrayBuffer()));
     const args = [
       "-nostdin",
@@ -75,27 +76,13 @@ async function transcribe(blob, start) {
         "1",
         "-ar",
         "16000",
-        "-b:a",
-        "64k",
+        "-c:a",
+        "pcm_s16le",
         out,
       ],
       { windowsHide: true, timeout: 60000 },
     );
-    const form = new FormData();
-    form.set(
-      "file",
-      new Blob([await readFile(out)], { type: "audio/mpeg" }),
-      "part.mp3",
-    );
-    form.set("language", "tr");
-    form.set(
-      "model",
-      process.env.TRANSCRIPTION_MODEL || "gpt-4o-mini-transcribe",
-    );
-    form.set(
-      "prompt",
-      "Türkçe radyoloji diktesi. Hasta adlarını, tekrarları ve düzeltmeleri söylendiği gibi yaz. Terimler: supraspinatus, subakromiyal, menisküs, protrüzyon, foraminal, L5-S1, glenohumeral, servikal lordoz.",
-    );
+    const form = speechForm(await readFile(out), model);
     const { text } = await ai("audio/transcriptions", form);
     if (typeof text !== "string") throw Error("Ses dökümü alınamadı.");
     return { text, end, duration };
@@ -192,7 +179,11 @@ export async function POST(request) {
         .from("dictations")
         .download(record.path);
       if (!data) throw Error("Ses dosyasına erişilemedi.");
-      const part = await transcribe(data, record.parts.at(-1)?.end || 0);
+      const part = await transcribe(
+        data,
+        record.parts.at(-1)?.end || 0,
+        record.transcription_model,
+      );
       const parts = [...record.parts, part];
       patch = { parts };
       if (part.end >= part.duration)

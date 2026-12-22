@@ -32,9 +32,11 @@ import {
   FileText,
   ArrowLeft,
   ChevronDown,
-  Play,
 } from "lucide-react";
 import { format } from "../lib/report.mjs";
+import { models } from "../lib/speech.mjs";
+import { usePlayback } from "./player";
+import { AnalysisProgress, TabNotice } from "./analysis-progress";
 
 const db = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL,
@@ -194,18 +196,157 @@ const nav = [
   ["Arşiv", FolderOpen],
   ["İstatistikler", ChartColumn],
 ];
+function ModelSelect({ value, onChange, disabled }) {
+  const root = useRef(null);
+  const button = useRef(null);
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!shown) return;
+    function outside(event) {
+      if (!root.current?.contains(event.target)) setShown(false);
+    }
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [shown]);
+  function close() {
+    setShown(false);
+    button.current?.focus();
+  }
+  return (
+    <div
+      className="model-select"
+      ref={root}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setShown(false);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") close();
+      }}
+    >
+      <button
+        ref={button}
+        className="outline"
+        disabled={disabled}
+        aria-expanded={shown}
+        onClick={() => setShown(!shown)}
+      >
+        <AudioLines />
+        <span>
+          <small>Ses modeli</small>
+          {models.find((m) => m.id === value).label}
+        </span>
+        <ChevronDown />
+      </button>
+      {shown && (
+        <div className="box choices" role="group" aria-label="Ses modeli">
+          {models.map((m) => (
+            <button
+              key={m.id}
+              aria-pressed={value === m.id}
+              onClick={() => {
+                onChange(m.id);
+                close();
+              }}
+            >
+              <span>
+                {m.label}
+                <small>{m.note}</small>
+              </span>
+              {value === m.id && <Check />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+const sections = ["analiz", "arsiv", "istatistikler"];
+function readRoute() {
+  const params = new URLSearchParams(window.location.search);
+  const id = params.get("kayit");
+  const section = sections.indexOf(params.get("sayfa"));
+  return { id, tab: section < 0 ? (id ? 1 : 0) : section };
+}
+
 function Workspace({ user }) {
-  const [tab, change] = useState(0),
-    [record, open] = useState(null),
+  const [model, setModel] = useState(models[0].id);
+  const [route, setRoute] = useState(readRoute);
+  const { tab, id } = route;
+  const analysis = useRef(null);
+  const [record, open] = useState(null),
     [file, select] = useState(null),
     [drag, setDrag] = useState(false),
     [busy, status] = useState(""),
     [error, warn] = useState(""),
     [version, refresh] = useState(0);
   const input = useRef();
+  const [duration, setDuration] = useState(0);
+  function navigate(index, recordingId = null) {
+    const url = new URL(window.location.href);
+    if (index || recordingId) url.searchParams.set("sayfa", sections[index]);
+    else url.searchParams.delete("sayfa");
+    if (recordingId) url.searchParams.set("kayit", recordingId);
+    else url.searchParams.delete("kayit");
+    if (url.href !== window.location.href)
+      window.history.pushState(null, "", url);
+    setRoute({ tab: index, id: recordingId });
+    window.scrollTo(0, 0);
+  }
+  useEffect(() => {
+    function restore() {
+      analysis.current?.abort();
+      setRoute(readRoute());
+      open(null);
+      select(null);
+      status("");
+      warn("");
+      setDuration(0);
+    }
+    window.addEventListener("popstate", restore);
+    return () => {
+      window.removeEventListener("popstate", restore);
+      analysis.current?.abort();
+    };
+  }, []);
+  useEffect(() => {
+    if (!id || record?.id === id) return;
+    const controller = new AbortController();
+    db.from("recordings")
+      .select("*")
+      .eq("id", id)
+      .eq("owner", user.id)
+      .abortSignal(controller.signal)
+      .single()
+      .then(({ data, error }) => {
+        if (controller.signal.aborted) return;
+        if (error) {
+          warn("Kayıt bulunamadı veya bu kayda erişiminiz yok.");
+          const url = new URL(window.location.href);
+          url.searchParams.delete("kayit");
+          window.history.replaceState(null, "", url);
+          setRoute({ tab, id: null });
+        } else open(data);
+      });
+    return () => controller.abort();
+  }, [id, record?.id, tab, user.id]);
+  useEffect(() => {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const audio = new Audio();
+    audio.preload = "metadata";
+    audio.onloadedmetadata = () => {
+      if (Number.isFinite(audio.duration)) setDuration(audio.duration);
+    };
+    audio.src = url;
+    return () => {
+      audio.onloadedmetadata = null;
+      audio.removeAttribute("src");
+      URL.revokeObjectURL(url);
+    };
+  }, [file]);
   function go(index) {
     if (busy) return;
-    change(index);
+    navigate(index);
     open(null);
     select(null);
     warn("");
@@ -219,21 +360,17 @@ function Workspace({ user }) {
       select(null);
       return;
     }
+    setDuration(0);
     select(f);
   }
-  async function load(id) {
-    status("Kayıt açılıyor");
+  function load(id) {
+    setDuration(0);
     warn("");
-    const { data, error } = await db
-      .from("recordings")
-      .select("*")
-      .eq("id", id)
-      .single();
-    if (error) warn("Kayıt açılamadı.");
-    else open(data);
-    status("");
+    navigate(tab, id);
   }
   async function analyze() {
+    const controller = new AbortController();
+    analysis.current = controller;
     warn("");
     let row = record;
     try {
@@ -252,11 +389,13 @@ function Workspace({ user }) {
           );
         const { data, error } = await db
           .from("recordings")
-          .insert({ filename: file.name, path })
+          .insert({ filename: file.name, path, transcription_model: model })
           .select()
           .single();
         if (error) throw Error("Ses yüklendi ancak kayıt oluşturulamadı.");
+        if (controller.signal.aborted) return;
         row = data;
+        navigate(tab, row.id);
         open(data);
         select(null);
       }
@@ -270,6 +409,7 @@ function Workspace({ user }) {
           data: { session },
         } = await db.auth.getSession();
         const response = await fetch("/api/analyze", {
+          signal: controller.signal,
           method: "POST",
           headers: {
             Authorization: "Bearer " + session.access_token,
@@ -278,19 +418,24 @@ function Workspace({ user }) {
           body: JSON.stringify({ id: row.id }),
         });
         const result = await response.json();
+        if (controller.signal.aborted) return;
         if (!response.ok) throw Error(result.error);
         row = result;
         open(row);
       }
     } catch (e) {
+      if (controller.signal.aborted) return;
       warn(
         e instanceof SyntaxError || e instanceof TypeError
           ? "Bağlantı kesildi. Arşivden devam edebilirsiniz."
           : e.message,
       );
     } finally {
-      status("");
-      refresh((v) => v + 1);
+      if (analysis.current === controller) {
+        analysis.current = null;
+        status("");
+        refresh((v) => v + 1);
+      }
     }
   }
   const name = user.user_metadata.full_name || user.email;
@@ -334,37 +479,36 @@ function Workspace({ user }) {
       </header>
       <main className="wrap content">
         {error && <p role="alert">{error}</p>}
-        {record ? (
+        {id && !record ? (
+          <p role="status">Kayıt açılıyor…</p>
+        ) : record ? (
           <>
             <button className="back" disabled={!!busy} onClick={() => go(tab)}>
               <ArrowLeft /> Geri dön
             </button>
             <h1>{record.filename}</h1>
+            <p>
+              Ses modeli ·{" "}
+              {models.find((m) => m.id === record.transcription_model)?.label}
+            </p>
             {record.completed_at ? (
               <Reports key={record.id} row={record} update={open} />
             ) : (
               <section className="box progress">
-                <AudioLines size={38} />
-                <h2>{busy || "Analiz tamamlanmadı"}</h2>
                 {busy ? (
-                  <>
-                    <progress
-                      value={
-                        record.transcript
-                          ? 95
-                          : record.parts.length
-                            ? (90 * record.parts.at(-1).end) /
-                              record.parts.at(-1).duration
-                            : undefined
-                      }
-                      max="100"
-                    />
-                    <p>İşlem bitene kadar bu sekmeyi açık tutun.</p>
-                  </>
+                  <AnalysisProgress
+                    record={record}
+                    duration={duration}
+                    title={busy}
+                  />
                 ) : (
-                  <button className="primary" onClick={analyze}>
-                    Analize devam et
-                  </button>
+                  <>
+                    <AudioLines size={38} />
+                    <h2>Analiz tamamlanmadı</h2>
+                    <button className="primary" onClick={analyze}>
+                      Analize devam et
+                    </button>
+                  </>
                 )}
                 {record.parts.length > 0 && (
                   <p className="raw">
@@ -448,18 +592,30 @@ function Workspace({ user }) {
                       </>
                     )}
                   </div>
+                  {busy === "Ses yükleniyor" && <TabNotice />}
                   <div className="row foot">
                     <small>
                       <FileAudio /> MP3, WAV, AAC, M4A, MP4, OGG, FLAC, WEBM
                     </small>
-                    <button
-                      className="primary"
-                      disabled={!file || !!busy}
-                      onClick={analyze}
-                    >
-                      {busy ? <LoaderCircle className="spin" /> : <Sparkles />}
-                      {busy || "Analiz et"}
-                    </button>
+                    <div className="analysis-controls">
+                      <ModelSelect
+                        value={model}
+                        onChange={setModel}
+                        disabled={!!busy}
+                      />
+                      <button
+                        className="primary"
+                        disabled={!file || !!busy}
+                        onClick={analyze}
+                      >
+                        {busy ? (
+                          <LoaderCircle className="spin" />
+                        ) : (
+                          <Sparkles />
+                        )}
+                        {busy || "Analiz et"}
+                      </button>
+                    </div>
                   </div>
                 </section>
               </>
@@ -576,18 +732,35 @@ function Reports({ row, update }) {
   const [editing, edit] = useState(-1),
     [saving, saveBusy] = useState(false),
     [error, warn] = useState(""),
-    [copied, mark] = useState(-1),
-    [url, play] = useState(""),
+    [copied, mark] = useState(null),
     [query, search] = useState("");
   const menu = useRef();
-  async function copy(value, i) {
+  const { player, cardPlay, active } = usePlayback(db, row);
+  const pendingCopy = useRef(),
+    feedback = useRef();
+  useEffect(
+    () => () => {
+      clearTimeout(pendingCopy.current);
+      clearTimeout(feedback.current);
+    },
+    [],
+  );
+  async function copy(value, i, field = "body") {
+    clearTimeout(pendingCopy.current);
     try {
       await navigator.clipboard.writeText(value);
-      mark(i);
-      setTimeout(() => mark(-1), 1800);
+      mark({ i, field });
     } catch {
-      warn("Pano izni gerekli.");
+      mark({ error: true });
     }
+    clearTimeout(feedback.current);
+    feedback.current = setTimeout(() => mark(null), 1800);
+  }
+  function copyText(event, value, i, field) {
+    clearTimeout(pendingCopy.current);
+    if (event.detail === 0) return copy(value, i, field);
+    if (event.detail === 1 && !window.getSelection()?.toString())
+      pendingCopy.current = setTimeout(() => copy(value, i, field), 300);
   }
   async function save(e, i) {
     e.preventDefault();
@@ -624,11 +797,6 @@ function Reports({ row, update }) {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     menu.current.open = false;
   }
-  async function listen() {
-    const { data } = await storage.createSignedUrl(row.path, 3600);
-    if (data) play(data.signedUrl);
-    else warn("Ses açılamadı.");
-  }
   const visible = row.cards
     .map((c, i) => ({ ...c, i }))
     .filter((c) =>
@@ -636,16 +804,9 @@ function Reports({ row, update }) {
     );
   return (
     <>
+      {player}
       <div className="row tools">
         <small>{date(row.created_at)}</small>
-        {url ? (
-          <audio controls autoPlay src={url} />
-        ) : (
-          <button className="outline" onClick={listen}>
-            <Play />
-            Kaydı dinle
-          </button>
-        )}
         <details ref={menu}>
           <summary className="primary">
             <Download />
@@ -683,16 +844,17 @@ function Reports({ row, update }) {
         </div>
       </div>
       <p>
-        Hasta adlarını ve tıbbi terimleri ses kaydıyla doğrulayın. Düzenlemek
-        için karta çift tıklayabilirsiniz.
+        Adı veya raporu kopyalamak için tek, düzenlemek için çift tıklayın.
+        Hasta adlarını ve tıbbi terimleri ses kaydıyla doğrulayın.
       </p>
       {!visible.length && <p>Hasta bulunamadı.</p>}
       {visible.map(({ name, body, i }) => (
         <article
           key={i}
-          className="box"
+          className={"box report-card" + (active === i ? " listening" : "")}
           onDoubleClick={(e) => {
-            if (e.target.closest("button")) return;
+            clearTimeout(pendingCopy.current);
+            if (e.target.closest("button:not(.copy-text)")) return;
             if (editing < 0) edit(i);
           }}
         >
@@ -734,14 +896,31 @@ function Reports({ row, update }) {
           ) : (
             <>
               <div className="row">
-                <h3>{name.replace(/[.,:;]+$/, "") || "İsim belirlenemedi"}</h3>
+                <div className="patient-title">
+                  {cardPlay(i, name)}
+                  <h3>
+                    {name ? (
+                      <button
+                        className="copy-text"
+                        title="Hasta adını kopyala"
+                        onClick={(e) =>
+                          copyText(e, name.replace(/[.,:;]+$/, ""), i, "name")
+                        }
+                      >
+                        {name.replace(/[.,:;]+$/, "")}
+                      </button>
+                    ) : (
+                      "İsim belirlenemedi"
+                    )}
+                  </h3>
+                </div>
                 <div className="actions">
                   <button disabled={editing >= 0} onClick={() => edit(i)}>
                     <Pencil />
                     Düzenle
                   </button>
                   <button className="link" onClick={() => copy(body, i)}>
-                    {copied === i ? (
+                    {copied?.i === i && copied.field === "body" ? (
                       <>
                         <Check /> Kopyalandı
                       </>
@@ -754,11 +933,31 @@ function Reports({ row, update }) {
                   </button>
                 </div>
               </div>
-              <div className="raw">{body}</div>
+              <button
+                className="copy-text raw"
+                title="Raporu kopyala"
+                onClick={(e) => copyText(e, body, i, "body")}
+              >
+                {body}
+              </button>
             </>
           )}
         </article>
       ))}
+      {copied && (
+        <div className="copy-toast" role="status">
+          {copied.error ? (
+            "Pano izni gerekli."
+          ) : (
+            <>
+              <Check />
+              {copied.field === "name"
+                ? "Hasta adı kopyalandı"
+                : "Rapor kopyalandı"}
+            </>
+          )}
+        </div>
+      )}
       {error && <p role="alert">{error}</p>}
     </>
   );
